@@ -1,33 +1,36 @@
 "Fetch a stock price from online"
 
 from datetime import datetime, timedelta, timezone
-from html.parser import HTMLParser
 from json import dumps as json_dumps
 from json import loads as json_loads
 from pathlib import Path
+from re import escape, search
 from urllib import request
+from urllib.parse import unquote, urlparse
 
 from log import error
 
 _BASE = Path(__file__).parent.resolve()
 
+# urllib's default User-Agent is often redirected.
+_UA = "Mozilla/5.0"
 
-class _Parser(HTMLParser):
-    "Supports Stock class in parsing online HTML for a stock url."
 
-    def handle_starttag(self, tag, attrs):
-        "finds div attr data-last-price"
-        if hasattr(self, "_last_price"):
-            return
-        if tag == "div":
-            for key, value in attrs:
-                if key == "data-last-price":
-                    setattr(self, "_last_price", float(value))
-                    return
-
-    def last_price(self):
-        "Returns the last price or None if not found"
-        return getattr(self, "_last_price", None)
+def _last_price(url, html):
+    "Return the last price from a Finance quote page, or None."
+    quote = unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1])
+    if ":" not in quote:
+        return None
+    symbol, exchange = quote.split(":", 1)
+    # ["SYMBOL","EXCHANGE"],"Name",0,"USD",[price,change,change_pct,...]
+    pattern = (
+        rf'\["{escape(symbol)}","{escape(exchange)}"\],'
+        r'"(?:\\.|[^"\\])*",\d+,"[A-Z]{3}",\[(\d+(?:\.\d+)?)'
+    )
+    match = search(pattern, html)
+    if match is None:
+        return None
+    return float(match.group(1))
 
 
 class Stock:
@@ -60,10 +63,10 @@ class Stock:
         if not isinstance(price, float):
             time_utc = datetime.now(timezone.utc)
             update_cache = True
-            parser = _Parser()
-            with request.urlopen(self.url) as url:
-                parser.feed(url.read().decode("utf-8"))
-                price = parser.last_price()
+            req = request.Request(self.url, headers={"User-Agent": _UA})
+            with request.urlopen(req) as fetched:
+                html = fetched.read().decode("utf-8")
+            price = _last_price(self.url, html)
             if price is None:
                 error(f"can't get stock '{self.url}'")
 
